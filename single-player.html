@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<!-- viewport-fit=cover lets the video run under the notch / home bar on iPhone -->
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<title>Rotate Player v6</title>
+<style>
+  /* =========================================================
+     BASE
+     ========================================================= */
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    height: 100%;
+    background: #000;
+    color: #fff;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    overflow: hidden;              /* no scrolling: it should feel like a full-screen app */
+  }
+
+  /*
+    --app-w / --app-h are set by JavaScript to the REAL visible screen size
+    (window.innerWidth / innerHeight). On iPhone, 100vh is taller than the visible
+    area while Safari's toolbar is showing, which would push the video off-screen.
+    The 100vw / 100vh / 100dvh values are only fallbacks.
+  */
+  :root { --app-w: 100vw; --app-h: 100vh; --app-h: 100dvh; }
+
+  /* =========================================================
+     DESKTOP / DEFAULT: centered, max-width, normal orientation
+     ========================================================= */
+  .stage {
+    position: fixed; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: #000;
+  }
+  video {
+    display: block;
+    width: 100%;
+    max-width: 1100px;
+    max-height: 100%;
+    object-fit: contain;           /* desktop: show the whole frame */
+    background: #000;
+  }
+
+  /* =========================================================
+     MOBILE, LANDSCAPE (phone turned sideways): just fill the screen
+     ========================================================= */
+  @media (pointer: coarse) and (orientation: landscape) {
+    video { max-width: none; width: var(--app-w); height: var(--app-h); object-fit: cover; }
+  }
+
+  /* =========================================================
+     MOBILE, PORTRAIT + HORIZONTAL VIDEO  →  ROTATE 90°
+     The .rotate class is added by JS only when the video itself is landscape.
+
+     How it works:
+     1. Make the video as WIDE as the screen is TALL and as TALL as the screen is
+        WIDE (width: 100vh, height: 100vw). It's a landscape box sized for a
+        screen turned on its side.
+     2. Put its top-left corner at the screen's top-RIGHT corner (left: 100vw).
+     3. rotate(90deg) around that top-left corner (transform-origin: top left).
+        Rotating clockwise swings the box down and to the left, so it lands
+        exactly on the screen: x from 0 to 100vw, y from 0 to 100vh.
+     No translate or negative margin needed: left: 100vw does that job.
+
+     Quality: CSS transforms only change how the existing frames are drawn.
+     The file is never re-encoded, so it keeps its full resolution.
+     ========================================================= */
+  @media (pointer: coarse) and (orientation: portrait) {
+    .stage.rotate video {
+      position: fixed;
+      top: 0;
+      left: var(--app-w);                 /* = 100vw  (start at the right edge)   */
+      width: var(--app-h);                /* = 100vh  (long side of the screen)   */
+      height: var(--app-w);               /* = 100vw  (short side of the screen)  */
+      max-width: none; max-height: none;
+      transform-origin: top left;
+      transform: rotate(90deg);
+      object-fit: cover;                  /* fill completely, no black bars       */
+    }
+  }
+
+  /* =========================================================
+     UI: tap-to-play, mute toggle, file picker
+     ========================================================= */
+  .tap-to-play {
+    position: fixed; z-index: 5;
+    top: 50%; left: 50%; transform: translate(-50%, -50%);
+    display: none;                         /* only shown if autoplay fails */
+    align-items: center; gap: 10px;
+    padding: 16px 28px; border: none; border-radius: 40px;
+    background: rgba(255,255,255,.95); color: #000;
+    font-size: 18px; font-weight: 600;
+    box-shadow: 0 10px 40px rgba(0,0,0,.5);
+  }
+  .tap-to-play.show { display: flex; }
+
+  .mute-btn {
+    position: fixed; z-index: 5;
+    right: calc(16px + env(safe-area-inset-right));
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    width: 48px; height: 48px; border-radius: 50%; border: none;
+    background: rgba(0,0,0,.55); color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  }
+  .mute-btn svg { width: 22px; height: 22px; fill: currentColor; }
+
+  .pick {
+    position: fixed; z-index: 5;
+    left: calc(16px + env(safe-area-inset-left));
+    top: calc(16px + env(safe-area-inset-top));
+    height: 40px; padding: 0 16px; border-radius: 20px;
+    background: rgba(0,0,0,.55); color: #fff; font-size: 14px; font-weight: 500;
+    display: flex; align-items: center;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    transition: opacity .4s;
+  }
+  .pick input { display: none; }
+  body.playing .pick { opacity: .35; }    /* fade out of the way while playing */
+
+  .ver {
+    position: fixed; z-index: 5;
+    left: calc(16px + env(safe-area-inset-left));
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    font-size: 11px; color: rgba(255,255,255,.4);
+  }
+  .empty {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #666; font-size: 15px; pointer-events: none; text-align: center; padding: 24px;
+  }
+</style>
+</head>
+<body>
+
+<div class="stage" id="stage">
+  <!--
+    iOS autoplay checklist (every one of these matters):
+    - autoplay      : ask the browser to start on its own
+    - muted         : iOS ONLY autoplays muted video (attribute must be in the HTML)
+    - playsinline   : play inside the page; without it iPhone forces its own fullscreen player
+    - loop          : repeat forever
+    - preload=auto  : start buffering immediately
+  -->
+  <video id="video" autoplay muted playsinline webkit-playsinline loop preload="auto"></video>
+</div>
+
+<div class="empty" id="empty">Tap "Choose video" to pick an MP4</div>
+
+<button class="tap-to-play" id="tapToPlay">
+  <svg width="20" height="20" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+  Tap to Play
+</button>
+
+<button class="mute-btn" id="muteBtn" aria-label="Unmute"></button>
+
+<label class="pick">
+  Choose video
+  <input type="file" id="fileInput" accept="video/mp4,video/*">
+</label>
+
+<div class="ver">v6</div>
+
+<script>
+  // =========================================================
+  // SETTINGS
+  // Put an MP4 next to this file (e.g. "video.mp4" in your GitHub repo)
+  // and it plays automatically on load. Leave '' to only use the file picker.
+  // =========================================================
+  const VIDEO_URL = 'video.mp4';
+
+  const video     = document.getElementById('video');
+  const stage     = document.getElementById('stage');
+  const tapToPlay = document.getElementById('tapToPlay');
+  const muteBtn   = document.getElementById('muteBtn');
+  const fileInput = document.getElementById('fileInput');
+  const empty     = document.getElementById('empty');
+
+  const ICON_MUTED = '<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9zm13.1.1 1.4-1.4 2 2 2-2 1.4 1.4-2 2 2 2-1.4 1.4-2-2-2 2-1.4-1.4 2-2z"/></svg>';
+  const ICON_SOUND = '<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>';
+
+  // ---------------------------------------------------------
+  // 1. FORCE MUTE (in JS too, Safari checks the property, not just the attribute)
+  // ---------------------------------------------------------
+  function forceMute() {
+    video.muted = true;
+    video.defaultMuted = true;            // what Safari falls back to on reload/src change
+    video.setAttribute('muted', '');
+    video.volume = 0;                     // note: iOS ignores volume (hardware buttons only);
+                                          // `muted` is what actually silences it there
+  }
+  forceMute();
+
+  // ---------------------------------------------------------
+  // 2. REAL SCREEN SIZE → CSS variables (fixes iPhone's 100vh toolbar problem)
+  // ---------------------------------------------------------
+  function setScreenSize() {
+    document.documentElement.style.setProperty('--app-w', window.innerWidth + 'px');
+    document.documentElement.style.setProperty('--app-h', window.innerHeight + 'px');
+  }
+  setScreenSize();
+  window.addEventListener('resize', setScreenSize);
+  window.addEventListener('orientationchange', () => setTimeout(setScreenSize, 300));
+  if (window.visualViewport) visualViewport.addEventListener('resize', setScreenSize);
+
+  // ---------------------------------------------------------
+  // 3. ROTATE only if the video itself is horizontal
+  //    (the CSS media query then decides: portrait phone → rotate)
+  // ---------------------------------------------------------
+  video.addEventListener('loadedmetadata', () => {
+    const horizontal = video.videoWidth > video.videoHeight;
+    stage.classList.toggle('rotate', horizontal);
+    empty.style.display = 'none';
+  });
+
+  // ---------------------------------------------------------
+  // 4. AUTOPLAY with Promise handling + "Tap to Play" fallback
+  //    Low Power Mode (and some settings) reject play() with NotAllowedError
+  //    even for muted video. A real tap always works, so we show the button.
+  // ---------------------------------------------------------
+  function tryAutoplay() {
+    forceMute();
+    const p = video.play();
+    if (p !== undefined) {
+      p.then(() => {
+        tapToPlay.classList.remove('show');
+      }).catch(err => {
+        if (err && err.name === 'AbortError') return;   // source changed mid-load, not a real failure
+        console.warn('Autoplay blocked:', err && err.name);
+        tapToPlay.classList.add('show');
+      });
+    }
+  }
+
+  // Tap to Play: runs inside a real tap, so iOS allows it (even in Low Power Mode)
+  tapToPlay.addEventListener('click', () => {
+    tapToPlay.classList.remove('show');
+    video.play().catch(() => tapToPlay.classList.add('show'));
+  });
+
+  // Also catch the case where iOS silently pauses the video (e.g. Low Power Mode
+  // after returning to the tab) – offer the button again.
+  video.addEventListener('pause', () => {
+    document.body.classList.remove('playing');
+    if (!document.hidden && video.src) tapToPlay.classList.add('show');
+  });
+  video.addEventListener('playing', () => {
+    document.body.classList.add('playing');
+    tapToPlay.classList.remove('show');
+  });
+
+  // Coming back to the tab: try to resume
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && video.src && video.paused) tryAutoplay();
+  });
+
+  // ---------------------------------------------------------
+  // 5. MUTE / UNMUTE toggle (only ever changed by a tap = user gesture)
+  // ---------------------------------------------------------
+  function updateMuteIcon() {
+    muteBtn.innerHTML = video.muted ? ICON_MUTED : ICON_SOUND;
+    muteBtn.setAttribute('aria-label', video.muted ? 'Unmute' : 'Mute');
+  }
+  muteBtn.addEventListener('click', () => {
+    if (video.muted) {
+      video.muted = false;
+      video.volume = 1;
+      if (video.paused) video.play().catch(() => {});   // this tap also counts for play
+    } else {
+      forceMute();
+    }
+    updateMuteIcon();
+  });
+  video.addEventListener('volumechange', updateMuteIcon);
+  updateMuteIcon();
+
+  // ---------------------------------------------------------
+  // 6. LOAD A VIDEO: file picker, or VIDEO_URL on page load
+  // ---------------------------------------------------------
+  let currentObjectUrl = null;
+
+  function loadSource(src) {
+    forceMute();                          // every new video starts muted again
+    video.src = src;
+    video.load();
+    tryAutoplay();
+    updateMuteIcon();
+  }
+
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files[0];
+    if (!file) return;
+    if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
+    currentObjectUrl = URL.createObjectURL(file);   // plays straight from the phone, no upload
+    loadSource(currentObjectUrl);
+    fileInput.value = '';
+  });
+
+  // If VIDEO_URL is missing (404), quietly fall back to the file picker
+  video.addEventListener('error', () => {
+    if (!currentObjectUrl) {
+      empty.style.display = 'flex';
+      tapToPlay.classList.remove('show');
+      video.removeAttribute('src');
+    }
+  });
+
+  window.addEventListener('load', () => {
+    if (VIDEO_URL) loadSource(VIDEO_URL);
+  });
+</script>
+</body>
+</html>
