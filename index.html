@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#000000">
-<title>Rotate Player v6</title>
+<title>Rotate Player v7</title>
 <style>
   /* =========================================================
      BASE
@@ -108,6 +108,8 @@
     backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
   }
   .mute-btn svg { width: 22px; height: 22px; fill: currentColor; }
+  /* fullscreen button sits just above the mute button */
+  .full-btn { bottom: calc(76px + env(safe-area-inset-bottom)); }
 
   .pick {
     position: fixed; z-index: 5;
@@ -156,13 +158,14 @@
 </button>
 
 <button class="mute-btn" id="muteBtn" aria-label="Unmute"></button>
+<button class="mute-btn full-btn" id="fullBtn" aria-label="Fullscreen"></button>
 
 <label class="pick">
   Choose video
   <input type="file" id="fileInput" accept="video/mp4,video/*">
 </label>
 
-<div class="ver">v6</div>
+<div class="ver">v7</div>
 
 <script>
   // =========================================================
@@ -276,6 +279,52 @@
   });
   video.addEventListener('volumechange', updateMuteIcon);
   updateMuteIcon();
+
+  // ---------------------------------------------------------
+  // 5b. FULLSCREEN
+  //   - iPad / Android / desktop: the whole PAGE goes fullscreen, so rotation keeps working.
+  //   - iPhone (every iPhone browser, incl. Aloha, uses Safari's engine): pages can't go
+  //     fullscreen there, only the video can, in Apple's own player. Turn the phone
+  //     sideways in that player. Our rotate trick can't run inside it.
+  // ---------------------------------------------------------
+  const fullBtn = document.getElementById('fullBtn');
+  const ICON_FULL = '<svg viewBox="0 0 24 24"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 4v-4h2v6h-6v-2z"/></svg>';
+  const ICON_EXIT = '<svg viewBox="0 0 24 24"><path d="M8 4h2v6H4V8h4zm6 0h2v4h4v2h-6zM4 14h6v6H8v-4H4zm10 0h6v2h-4v4h-2z"/></svg>';
+  const root = document.documentElement;
+  const pageFullscreenSupported = !!(root.requestFullscreen || root.webkitRequestFullscreen);
+  const isPageFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+
+  function updateFullIcon() { fullBtn.innerHTML = isPageFull() ? ICON_EXIT : ICON_FULL; }
+
+  fullBtn.addEventListener('click', () => {
+    if (isPageFull()) {
+      (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      return;
+    }
+    if (pageFullscreenSupported) {
+      const req = root.requestFullscreen || root.webkitRequestFullscreen;
+      const p = req.call(root);
+      if (p && p.catch) p.catch(() => iphoneFullscreen());
+    } else {
+      iphoneFullscreen();
+    }
+  });
+
+  function iphoneFullscreen() {
+    if (!video.src) return;
+    if (video.webkitEnterFullscreen) {
+      try { video.webkitEnterFullscreen(); } catch (e) {}
+    }
+  }
+
+  // When leaving Apple's player, iPhone sometimes pauses the video: just keep it going
+  video.addEventListener('webkitendfullscreen', () => {
+    setTimeout(() => { if (video.paused) tryAutoplay(); }, 300);
+  });
+
+  document.addEventListener('fullscreenchange', () => { updateFullIcon(); setTimeout(setScreenSize, 100); });
+  document.addEventListener('webkitfullscreenchange', () => { updateFullIcon(); setTimeout(setScreenSize, 100); });
+  updateFullIcon();
 
   // ---------------------------------------------------------
   // 6. LOAD A VIDEO: file picker, or VIDEO_URL on page load
